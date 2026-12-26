@@ -285,6 +285,25 @@ describe("provider client", () => {
     expect((err as ProviderError).kind).toBe("abort");
   });
 
+  it("asks for no reasoning, and drops the request for models that must think", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const deps: ClientDeps = {
+      fetch: async () => {
+        throw new Error("unused");
+      },
+      request: async (r) => {
+        bodies.push(JSON.parse(r.body ?? "{}"));
+        return bodies.length === 1
+          ? { status: 400, text: JSON.stringify({ error: { message: "Reasoning is mandatory for this endpoint and cannot be disabled." } }) }
+          : { status: 200, text: JSON.stringify({ choices: [{ message: { content: "Short." } }] }) };
+      },
+    };
+    const res = await chatCompletion(provider, { model: "m", messages: [], stream: false, noReasoning: true }, {}, deps);
+    expect(res.text).toBe("Short.");
+    expect(bodies[0].reasoning).toEqual({ effort: "none" });
+    expect(bodies[1]).not.toHaveProperty("reasoning");
+  });
+
   it("explains empty replies", async () => {
     const deps: ClientDeps = {
       fetch: async () => sseResponse(['data: {"choices":[{"delta":{"reasoning":"hmm"},"finish_reason":"length"}]}\n\n', "data: [DONE]\n\n"]),

@@ -21,6 +21,8 @@ export interface ChatRequest {
   topP?: number;
   /** Ask the provider for reasoning text (OpenRouter) and keep it if returned. */
   reasoning?: boolean;
+  /** Ask the model not to think at all (OpenRouter), so the whole token limit goes to the answer. */
+  noReasoning?: boolean;
   /** false = never stream (one request, whole reply at once). Default: stream when possible. */
   stream?: boolean;
   signal?: AbortSignal;
@@ -221,6 +223,7 @@ export function buildChatBody(provider: ProviderConfig, req: ChatRequest, stream
   if (req.topP !== undefined) body.top_p = req.topP;
   if (stream) body.stream_options = { include_usage: true };
   if (req.reasoning && provider.kind === "openrouter") body.include_reasoning = true;
+  if (req.noReasoning && provider.kind === "openrouter") body.reasoning = { effort: "none" };
   return body;
 }
 
@@ -242,7 +245,26 @@ function isAbort(e: unknown): boolean {
   return e instanceof DOMException ? e.name === "AbortError" : e instanceof Error && e.name === "AbortError";
 }
 
+/** Some models always think and reject the request to stop. */
+function rejectedNoReasoning(e: unknown): boolean {
+  return e instanceof ProviderError && e.status === 400 && /reasoning|thinking/i.test(`${e.message} ${e.body ?? ""}`);
+}
+
 export async function chatCompletion(
+  provider: ProviderConfig,
+  req: ChatRequest,
+  cb: ChatCallbacks,
+  deps: ClientDeps,
+): Promise<ChatResult> {
+  try {
+    return await send(provider, req, cb, deps);
+  } catch (e) {
+    if (!req.noReasoning || !rejectedNoReasoning(e)) throw e;
+    return send(provider, { ...req, noReasoning: false }, cb, deps);
+  }
+}
+
+async function send(
   provider: ProviderConfig,
   req: ChatRequest,
   cb: ChatCallbacks,
